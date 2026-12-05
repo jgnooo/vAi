@@ -17,7 +17,9 @@
                       count with posOffset -Tq (its queries end where the keys
                       do); without one (hasPosBase 0) posOffset alone
      ROPE_GRID2D:     tokens are a grid gridW wide (push constant), in
-                      ropeTileSize x ropeTileSize tiles
+                      ropeTileSize x ropeTileSize tiles, behind
+                      ropePrefixTokens tokens; nonzero gridH: grids of gridH
+                      rows one after another (ropeGridOf)
      ROPE_MROPE:      positions[tq * 3 + axis], (t, h, w) rows the model writes
    Only ROPE_SEQUENTIAL reads posBase and only ROPE_MROPE positions; the
    binding a type does not read stays null.
@@ -48,6 +50,7 @@ layout(push_constant) uniform PushConstants {
     uint Tq;        // query tokens this forward
     uint Dh;        // head dimension (even)
     uint gridW;     // ROPE_GRID2D: tokens per grid row
+    uint gridH;     // ROPE_GRID2D: rows per grid; 0: one grid
     int posOffset;  // ROPE_SEQUENTIAL: added to posBase
 };
 
@@ -70,7 +73,7 @@ void main()
 
     uint idx1 = (h * Tq + tq) * Dh + d;
     uint idx2 = idx1 + halfDh;
-    vec2 y = ropeTurn(vec2(readI(idx1), readI(idx2)), tq, d, halfDh, gridW);
+    vec2 y = ropeTurn(vec2(readI(idx1), readI(idx2)), tq, d, halfDh, gridW, gridH);
     writeO(idx1, y.x);
     writeO(idx2, y.y);
 }
