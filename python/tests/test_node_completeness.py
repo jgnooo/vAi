@@ -37,8 +37,6 @@ UNTESTED = frozenset(
         "IndexCopyNode",
         "TokenEmbeddingNode",
         "CyclicTableReaderNode",
-        "RopeNode",
-        "AttentionNode",
         "TopKSamplingNode",
     }
 )

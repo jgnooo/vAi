@@ -12,7 +12,6 @@
 #include "vai/nodes/token-embedding.h"
 #include "vai/groups/transformer.h"
 #include <algorithm>
-#include <cstdlib>
 
 
 namespace model::production::llama3 {
@@ -26,37 +25,33 @@ using Transformer = vai::group::Transformer<vai::TransformerType::Default, vai::
 /////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
-    const char* variant;   // checkpoint folder under data/
-    vai::TransformerConfig trf;
-    uint32_t vocabSize = 128256;
-    uint32_t maxTrainedContext = 131072;
+    const char* variant;                   // checkpoint folder under data/ckpts/llama3/meta/
+    uint32_t vocabSize = 128256;           // tokenizer vocabulary
+    uint32_t maxTrainedContext = 131072;   // the trained context, which caps the KV cache
 
-    static constexpr ModelConfig _3_2_1B() { return { .variant = "3.2-1B", .trf = lm(16, 2048, 64) }; }
-    static constexpr ModelConfig _3_2_3B() { return { .variant = "3.2-3B", .trf = lm(28, 3072, 128) }; }
+    vai::TransformerConfig trf;   // the decoder
+
+    static constexpr ModelConfig _3_2_1B() { return { .variant = "3.2-1B", .trf = lm(16, 2048, 64, 32.0f) }; }
+    static constexpr ModelConfig _3_2_3B() { return { .variant = "3.2-3B", .trf = lm(28, 3072, 128, 32.0f) }; }
 
 private:
-    static constexpr vai::RopeConfig rope(float factor)
-    {
-        return {
-            .base = 500000.0f,
-            .factor = factor,
-            .originalMaxPos = 8192,
-            .lowFreqFactor = 1.0f,
-            .highFreqFactor = 4.0f,
-        };
-    }
-
-    static constexpr vai::TransformerConfig lm(uint32_t nBlocks, uint32_t embedDim, uint32_t headDim)
+    static constexpr vai::TransformerConfig lm(uint32_t nBlocks, uint32_t embedDim, uint32_t headDim, float ropeFactor)
     {
         return {
             .nBlocks = nBlocks,
             .embedDim = embedDim,
             .headDim = headDim,
-            .numQHeads = embedDim / headDim,
             .numKVHeads = 8,
             .ffnHiddenDim = 8192,
             .ffnActType = vai::ActType::Silu,
-            .ropeCfg = rope(32.0f),
+            .ropeCfg =
+                vai::RopeConfig{
+                    .base = 500000.0f,
+                    .factor = ropeFactor,
+                    .originalMaxPos = 8192,
+                    .lowFreqFactor = 1.0f,
+                    .highFreqFactor = 4.0f,
+                },
         };
     }
 };
@@ -81,7 +76,6 @@ struct Net : public vai::NeuralNet
     vai::node::Linear lmHead;
     vai::node::TopKSampling topkSampling;
 
-    eva::Buffer kvCacheCounter;
     eva::Buffer causalMask;
 
     Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
@@ -105,14 +99,9 @@ struct Net : public vai::NeuralNet
         input("inTokenIds") - embedding - decoder - lmHead - topkSampling - output("nextTokenId");
         // clang-format on
 
-        kvCacheCounter = vai::createKvCacheCounter(device());
-        decoder.setKvCacheCounter(kvCacheCounter);
-
         causalMask = vai::createCausalMask(device(), 1);
         decoder.setCausalMask(causalMask);
     }
-
-    uint32_t tokensSoFar_ = 0;
 
     // Input: promptTokenIds [T].
     // Output: nextTokenId [1], the first generated token.
@@ -153,23 +142,15 @@ struct Net : public vai::NeuralNet
 
     void resetCache()
     {
-        sync();   // The GPU may still be reading kvCacheCounter.
-        tokensSoFar_ = 0;
-        *(uint32_t*)kvCacheCounter.map() = 0;
+        sync();   // The GPU may still be reading the caches' counts.
+        decoder.resetCache();
     }
 
 private:
+    // The caches advance their counts on the GPU, one forward after another.
     void step(const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)
     {
-        sync();   // The GPU may still be reading kvCacheCounter.
-
-        *(uint32_t*)kvCacheCounter.map() = tokensSoFar_;
-        tokensSoFar_ += inTokenIds.shape()[0];
-
         decoder.setGateOpen(nextTokenId != nullptr);
-
-        if (nextTokenId)
-            topkSampling.setUniform((float)std::rand() / ((float)RAND_MAX + 1.0f));
 
         vai::TensorRefDict outputs;
         if (nextTokenId)

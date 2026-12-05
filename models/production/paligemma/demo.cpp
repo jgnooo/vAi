@@ -35,7 +35,7 @@ void setProfileTags(paligemma::Net& net)
 
     // Vision tower — SigLIP, one shape for every block.
     const auto& modelCfg = net.modelCfg;
-    const auto& vitCfg = modelCfg.visionTrf;
+    const auto& vitCfg = modelCfg.vision;
     const uint32_t Dv = vitCfg.embedDim;         // 1152
     const uint32_t Dvff = vitCfg.ffnHiddenDim;   // 4304
 
@@ -52,12 +52,12 @@ void setProfileTags(paligemma::Net& net)
         b.ffn.fc2.setProfileTag(lin("Vision", Dvff, Dv));
     }
     net.patchEmbed.perPatches.setProfileTag("Vision.Permute");
-    net.patchEmbed.project.setProfileTag(lin("Vision", vitCfg.imageChannels * vitCfg.patchSize * vitCfg.patchSize, Dv));
+    net.patchEmbed.project.setProfileTag(lin("Vision", net.patchEmbed.K, Dv));
     net.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
-    net.projector.setProfileTag(lin("Vision", Dv, modelCfg.languageTrf.embedDim));
+    net.projector.setProfileTag(lin("Vision", Dv, modelCfg.language.embedDim));
 
     // Text tower — Gemma 2B.
-    const auto& langCfg = modelCfg.languageTrf;
+    const auto& langCfg = modelCfg.language;
     const uint32_t D = langCfg.embedDim;                 // 2048
     const uint32_t Hq = langCfg.numQHeads;               //    8
     const uint32_t Hkv = langCfg.numKVHeads;             //    1 (GQA)
@@ -73,8 +73,8 @@ void setProfileTags(paligemma::Net& net)
         b.mhAttn.projQ.setProfileTag(lin("Text", D, Dq));
         b.mhAttn.projK.setProfileTag(lin("Text", D, Dkv));
         b.mhAttn.projV.setProfileTag(lin("Text", D, Dkv));
-        b.mhAttn.ropeQ->setProfileTag("Text.Rope");
-        b.mhAttn.ropeK->setProfileTag("Text.Rope");
+        if (b.mhAttn.cacheMgr)
+            b.mhAttn.cacheMgr->setProfileTag("Text.CacheManager");
         b.mhAttn.attn.setProfileTag("Text.Attn");
         b.mhAttn.projOut.setProfileTag(lin("Text", Dq, D));
         b.norm2.setProfileTag("Text.RmsNorm");
@@ -116,8 +116,8 @@ int main()
     utils::Tokenizer tokenizer(VAI_DATA_DIR "/tokenizers/paligemma/tokenizer.json");
 
     std::string imagePath = VAI_DATA_DIR "/images/dog.jpg";
-    const uint32_t C = modelCfg.visionTrf.imageChannels;
-    const uint32_t S = modelCfg.visionTrf.imageSize;
+    const uint32_t C = 3;
+    const uint32_t S = modelCfg.imageSize;
 
     // Preprocess the image
     printf("Loading image: %s\n", imagePath.c_str());
@@ -155,7 +155,7 @@ int main()
             "────────────────────────────────────────\n"
             "▶ Prefill {} image + {} prompt tokens in {}ms \n"
             "────────────────────────────────────────",
-            modelCfg.visionTrf.numPatches(),
+            modelCfg.numPatches(),
             promptLength);
 
         net.prefill(inImage, promptTokenIds, &nextTokenId);

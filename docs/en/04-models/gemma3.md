@@ -20,7 +20,7 @@ gemma3::Net net({
 
 ### NeuralNetConfig
 
-Gemma 3 uses the defaults; the loader reads each norm's parameters at fp32.
+Gemma 3 uses the defaults; the loader reads each norm's parameters at fp32. The outputs of the nodes on the residual stream (`embedding`, each block's `mhAttn.projOut`, `norm2`, `ffn.out` and `norm4`, and the last block's `lastRow`) are pinned to fp32 regardless of `oDefaultDtype`: the stream's values pass the fp16 range (65504).
 For details, see [NeuralNet](../03-usage/neural-net.md).
 
 ### ModelConfig
@@ -97,9 +97,9 @@ Each sublayer is normalized on both its input (`norm1`, `norm3`) and its output 
 With GQA, K and V are projected into fewer heads than the queries (`H == 8`, `Hkv == 4` in 4B). RoPE applies only to Q and K; V passes through unchanged.
 
 ```cpp
-input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-input - projK - splitK - normK - perK - ropeK - "K"/attn;
-input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
+input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 Gemma 3 creates `normQ` and `normK`, which RMS-normalize Q and K per head before RoPE. `projOut` does not take the residual; `norm2` adds it.

@@ -20,7 +20,7 @@ gemma3::Net net({
 
 ### NeuralNetConfig
 
-Gemma 3는 기본값을 그대로 쓰고, 로더가 각 norm의 파라미터만 fp32로 읽습니다.
+Gemma 3는 기본값을 그대로 쓰고, 로더가 각 norm의 파라미터만 fp32로 읽습니다. 잔차 스트림에 놓인 노드(`embedding`, 블록마다 `mhAttn.projOut`, `norm2`, `ffn.out`, `norm4`, 마지막 블록의 `lastRow`)의 출력은 `oDefaultDtype`과 상관없이 fp32로 고정합니다. 스트림의 값이 fp16 범위(65504)를 넘기 때문입니다.
 세부사항은 [신경망](../03-usage/neural-net.md) 참조.
 
 ### ModelConfig
@@ -97,9 +97,9 @@ input -       "residual"/norm2 - lastRow - gate/"then" -    "residual"/norm4;
 GQA를 쓰기 때문에 K와 V는 쿼리보다 적은 수의 헤드로 투영됩니다(4B는 `H == 8`, `Hkv == 4`). RoPE는 Q와 K에만 적용되고 V는 그대로 통과합니다.
 
 ```cpp
-input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-input - projK - splitK - normK - perK - ropeK - "K"/attn;
-input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
+input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 Gemma 3에서는 `normQ`와 `normK`가 생겨 RoPE 전에 Q와 K를 헤드별로 RMS 정규화합니다. `projOut`은 잔차를 받지 않고, `norm2`가 더합니다.

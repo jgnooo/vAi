@@ -33,18 +33,18 @@ void setProfileTags(qwen3vl::Net& net)
     };
 
     // Vision tower
-    const auto& vitCfg = net.modelCfg.vision.trf;
+    const auto& vitCfg = net.modelCfg.vision;
     const uint32_t Dv = vitCfg.embedDim;
     const uint32_t Dvff = vitCfg.ffnHiddenDim;
-    const uint32_t D = net.modelCfg.trf.embedDim;
+    const uint32_t D = net.modelCfg.language.embedDim;
 
     auto& vision = net.visionEncoder;
     for (auto& b : vision.encoder.blocks)
     {
         b.norm1.setProfileTag("Vision.LayerNorm");
         b.mhAttn.projQKV.setProfileTag(lin("Vision", Dv, 3 * Dv));
-        b.mhAttn.ropeQ->setProfileTag("Vision.Rope");
-        b.mhAttn.ropeK->setProfileTag("Vision.Rope");
+        if (b.mhAttn.cacheMgr)
+            b.mhAttn.cacheMgr->setProfileTag("Vision.CacheManager");
         b.mhAttn.attn.setProfileTag("Vision.Attn");
         b.mhAttn.projOut.setProfileTag(lin("Vision", Dv, Dv));
         b.norm2.setProfileTag("Vision.LayerNorm");
@@ -52,8 +52,7 @@ void setProfileTags(qwen3vl::Net& net)
         b.ffn.fc2.setProfileTag(lin("Vision", Dvff, Dv));
     }
     vision.patchEmbed.perPatches.setProfileTag("Vision.Permute");
-    vision.patchEmbed.project.setProfileTag(
-        lin("Vision", vitCfg.imageChannels * vitCfg.patchSize * vitCfg.patchSize, Dv));
+    vision.patchEmbed.project.setProfileTag(lin("Vision", vision.patchEmbed.K, Dv));
     vision.posEmbed.setProfileTag("Vision.PosEmbed");
 
     vision.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
@@ -68,7 +67,7 @@ void setProfileTags(qwen3vl::Net& net)
     net.imageCopy.setProfileTag("Vision.IndexCopy");
 
     // Text tower
-    const auto& langCfg = net.modelCfg.trf;
+    const auto& langCfg = net.modelCfg.language;
     const uint32_t Hq = langCfg.numQHeads;
     const uint32_t Hkv = langCfg.numKVHeads;
     const uint32_t Dh = langCfg.headDim;
@@ -85,8 +84,8 @@ void setProfileTags(qwen3vl::Net& net)
         b.mhAttn.projV.setProfileTag(lin("Text", D, Dkv));
         b.mhAttn.normQ->setProfileTag("Text.RmsNorm.QK");
         b.mhAttn.normK->setProfileTag("Text.RmsNorm.QK");
-        b.mhAttn.ropeQ->setProfileTag("Text.Rope");
-        b.mhAttn.ropeK->setProfileTag("Text.Rope");
+        if (b.mhAttn.cacheMgr)
+            b.mhAttn.cacheMgr->setProfileTag("Text.CacheManager");
         b.mhAttn.attn.setProfileTag("Text.Attn");
         b.mhAttn.projOut.setProfileTag(lin("Text", Dq, D));
         b.norm2.setProfileTag("Text.RmsNorm");
@@ -106,7 +105,7 @@ void setProfileTags(qwen3vl::Net& net)
 int main()
 {
     // Load model
-    auto modelCfg = qwen3vl::ModelConfig::get("2B");
+    auto modelCfg = qwen3vl::ModelConfig::_2B();
     printf("Loading Qwen3-VL-%s model...\n", modelCfg.variant);
     // clang-format off
     qwen3vl::Net net({
@@ -133,7 +132,7 @@ int main()
         VAI_DATA_DIR "/images/dog.jpg",
     };
     const uint32_t B = (uint32_t)std::size(imagePaths);
-    const uint32_t C = net.modelCfg.vision.trf.imageChannels;
+    const uint32_t C = 3;
     const uint32_t S = net.runtimeCfg.imageSize;
 
     // Preprocess the images and stack them into [B, C, S, S]

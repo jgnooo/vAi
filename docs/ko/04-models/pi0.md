@@ -9,11 +9,13 @@
 ```cpp
 namespace pi0 = model::production::pi0;
 
-auto modelCfg = pi0::ModelConfig::_3B();
+auto modelCfg = pi0::ModelConfig::get();
 
 pi0::Net net({
     .wDefaultDtype = Dtype::Fp16,
-}, modelCfg);
+}, modelCfg, {
+    .numCameras = 3,
+});
 ```
 
 ### NeuralNetConfig
@@ -23,7 +25,7 @@ pi0::Net net({
 
 ### ModelConfig
 
-팩토리는 `_3B()` 하나이고, `variant`는 `"3B"`입니다.
+팩토리는 `get()` 하나이고, `variant`는 `"3B"`입니다.
 
 | 필드 | 값 | 설명 |
 |---|---|---|
@@ -33,15 +35,15 @@ pi0::Net net({
 | `actionDim` | 32 | 행동 하나의 차원. 상태도 같은 폭으로 패딩 |
 | `actionChunk` | 50 | 한 청크에 담기는 행동 수 |
 
-`visionTrf`는 [`models/common.h`](../../../models/common.h)의 `so400m14(224)`가 만드는 `VisionTransformerConfig`이고, `languageTrf`와 `actionTrf`는 `gemma("2B")`, `gemma("300M")`이 만드는 `TransformerConfig`입니다.
+`vision`은 [`models/common.h`](../../../models/common.h)의 `so400m()`이 만드는 `TransformerConfig`이고, `imageSize` 224 정사각형을 `patchSize` 14 패치로 읽습니다. `language`와 `action`은 `gemma("2B")`, `gemma("300M")`이 만드는 `TransformerConfig`입니다.
 
 | 멤버 | `nBlocks` | `embedDim` | `headDim` | `numQHeads` | `numKVHeads` | `ffnHiddenDim` |
 |---|---|---|---|---|---|---|
-| `visionTrf` (SigLIP So400m/14) | 27 | 1152 | 72 | 16 | 16 | 4304 |
-| `languageTrf` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
-| `actionTrf` (Gemma 300M) | 18 | 1024 | 256 | 8 | 1 | 4096 |
+| `vision` (SigLIP So400m) | 27 | 1152 | 72 | 16 | 16 | 4304 |
+| `language` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
+| `action` (Gemma 300M) | 18 | 1024 | 256 | 8 | 1 | 4096 |
 
-`languageTrf`와 `actionTrf`는 폭만 다르고 블록 수, `headDim`, KV 헤드 수가 같아서, 두 스택이 블록마다 하나의 KV 캐시를 함께 씁니다. `maxContext()`는 KV 캐시가 담는 최대 위치 수로, 카메라 3대의 이미지 토큰(3 × 256), 지시문 48개, 상태 토큰 1개, 행동 50개를 더한 867입니다.
+`language`와 `action`은 폭만 다르고 블록 수, `headDim`, KV 헤드 수가 같아서, 두 스택이 블록마다 하나의 KV 캐시를 함께 씁니다. KV 캐시는 `RuntimeConfig::numCameras`대 카메라의 이미지 토큰(대당 256), 지시문 48개, 상태 토큰 1개, 행동 청크 하나를 담습니다. 카메라 3대와 학습된 50개 청크면 867입니다.
 
 ### RuntimeConfig
 
@@ -155,12 +157,12 @@ input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 #### MultiHeadAttention
 
 ```cpp
-input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-input - projK - splitK - normK - perK - ropeK - "K"/attn;
-input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
+input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-- **`visionEncoder`**: Q, K, V가 모두 16개 헤드입니다. RoPE가 없어 `ropeQ`, `ropeK`가 생기지 않습니다.
+- **`visionEncoder`**: Q, K, V가 모두 16개 헤드입니다. RoPE도 KV 캐시도 없어 `cacheMgr`가 생기지 않습니다.
 - **`languageEncoder`, `actionDecoder`**: GQA로 쿼리 8개 헤드가 K/V 1개 헤드를 공유하고, RoPE는 Q와 K에만 적용됩니다. `actionDecoder`는 입력 폭이 1024라 `projQ`가 1024 → 2048, `projK`와 `projV`가 1024 → 256으로 투영하고, `projOut`이 2048 → 1024로 되돌립니다.
 
 세 스택 모두 QK 정규화를 쓰지 않으므로 `normQ`, `normK`는 생기지 않습니다. `projOut`이 `acceptResidual = true`라 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.

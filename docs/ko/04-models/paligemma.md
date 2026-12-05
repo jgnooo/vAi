@@ -27,17 +27,17 @@ PaliGemma는 기본값을 그대로 쓰고, 로더가 각 norm의 파라미터�
 
 두 팩토리는 입력 해상도만 다릅니다.
 
-| 팩토리 | `variant` | `visionTrf.imageSize` | 이미지 토큰 수 |
+| 팩토리 | `variant` | `imageSize` | 이미지 토큰 수 |
 |---|---|---|---|
 | `_3B_224()` | `"3B-224"` | 224 | 256 (16 × 16) |
 | `_3B_448()` | `"3B-448"` | 448 | 1024 (32 × 32) |
 
-`visionTrf`는 [`models/common.h`](../../../models/common.h)의 `so400m14(224)` 또는 `so400m14(448)`이 만드는 `VisionTransformerConfig`이고, `languageTrf`는 `gemma("2B")`가 만드는 `TransformerConfig`입니다.
+`vision`은 [`models/common.h`](../../../models/common.h)의 `so400m()`이 만드는 `TransformerConfig`이고, `patchSize` 14 패치로 읽습니다. `language`는 `gemma("2B")`가 만드는 `TransformerConfig`입니다.
 
 | 멤버 | `nBlocks` | `embedDim` | `headDim` | `numQHeads` | `numKVHeads` | `ffnHiddenDim` |
 |---|---|---|---|---|---|---|
-| `visionTrf` (SigLIP So400m/14) | 27 | 1152 | 72 | 16 | 16 | 4304 |
-| `languageTrf` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
+| `vision` (SigLIP So400m) | 27 | 1152 | 72 | 16 | 16 | 4304 |
+| `language` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
 
 `vocabSize` 257,152, `maxTrainedContext` 8,192는 공통입니다.
 
@@ -111,12 +111,12 @@ input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 #### MultiHeadAttention
 
 ```cpp
-input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-input - projK - splitK - normK - perK - ropeK - "K"/attn;
-input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
+input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-- **`encoder`**: Q, K, V가 모두 16개 헤드입니다. RoPE가 없어 `ropeQ`, `ropeK`가 생기지 않습니다.
+- **`encoder`**: Q, K, V가 모두 16개 헤드입니다. RoPE도 KV 캐시도 없어 `cacheMgr`가 생기지 않습니다.
 - **`decoder`**: GQA로 쿼리 8개 헤드가 K/V 1개 헤드를 공유합니다. RoPE(base 10,000)는 Q와 K에만 적용됩니다.
 
 두 경우 모두 QK 정규화를 쓰지 않으므로 `normQ`, `normK`는 생기지 않습니다. `projOut`이 `acceptResidual = true`라 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.

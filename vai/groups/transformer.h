@@ -30,14 +30,14 @@ struct TransformerConfig {
     uint32_t nBlocks;
     uint32_t embedDim;
     uint32_t headDim;
-    uint32_t numQHeads;
-    uint32_t numKVHeads;   // fewer than numQHeads for GQA
+    uint32_t numQHeads = embedDim / headDim;
+    uint32_t numKVHeads = numQHeads;   // fewer than numQHeads for GQA
     uint32_t ffnHiddenDim;
-    vai::ActType ffnActType;                  // the FFN's activation, its GLU variant when gated
-    float normEps = 1e-5f;                    // every norm, QK included
-    bool withQkNorm = false;                  // per-head RMS norm on Q and K, before RoPE
+    vai::ActType ffnActType;   // the FFN's activation, its GLU variant when gated
+    bool ffnFuseGlu = true;    // gated FFN: the GLU inside its first projection (GatedFeedForward::fuseGlu)
+    float normEps = 1e-5f;     // every norm, QK included
+    bool withQkNorm = false;   // per-head RMS norm on Q and K, before RoPE
     std::optional<vai::RopeConfig> ropeCfg;   // absent: no position encoding
-    bool ffnFuseGlu = false;   // gated FFN: the GLU inside its first projection (GatedFeedForward::fuseGlu)
 };
 
 
@@ -224,10 +224,21 @@ struct Transformer : public vai::NodeGroup
             block.mhAttn.attn.setCausalMask(buffer);
     }
 
-    void setKvCacheCounter(eva::Buffer buffer)
+    // Each block's cacheMgr advances its own count. The first block's reads, until it runs, the keys
+    // before this forward: what a position table ahead of the blocks reads.
+    eva::Buffer kvCacheCounter() const
+    {
+        const auto& cacheMgr = blocks.front().mhAttn.cacheMgr;
+        VAI_ASSERT(cacheMgr);
+        return cacheMgr ? cacheMgr->endPos() : eva::Buffer();
+    }
+
+    // Empties every block's cache. Call after sync(): the GPU may still be reading the counts.
+    void resetCache()
     {
         for (auto& block : blocks)
-            block.mhAttn.setKvCacheCounter(buffer);
+            if (block.mhAttn.cacheMgr)
+                *(uint32_t*)block.mhAttn.cacheMgr->endPos().map() = 0;
     }
 
     // Closing it drops the last block's FFN and everything past it, finalNorm included.
