@@ -183,9 +183,10 @@ numQHeads). Q and K / V may differ in dtype (typeI / typeKV).
 
 Config::ropeCfg turns Q by RoPE here, at the positions its keys sit at: query
 t at keys - Tq + t (Sequential), its grid row and column (Grid2D,
-setGridWidth()), or the rows setPositions() binds (MRoPE). The FA kernels
-turn Q as they stage it; the naive and Xe3 paths, which read Q again per
-key, turn it first in a pass of its own (rope, into turnedQ).
+setGridWidth() and setGridHeight(); see Rope), or the rows setPositions()
+binds (MRoPE). The FA kernels turn Q as they stage it; the naive and Xe3
+paths, which read Q again per key, turn it first in a pass of its own (rope,
+into turnedQ).
 
 - coopmat FA (attention-fa-cm): subgroup-MMA flash attention,
 fixed 16x64 tile; prefill and GQA-packed decode on cm-capable devices,
@@ -295,15 +296,16 @@ Source: [`vai/nodes/cache-manager.h`](../../vai/nodes/cache-manager.h)
 **Behavior and constraints**
 
 Row t of K turns by RoPE at startPos + t (Sequential), by its grid row and
-column (Grid2D, setGridWidth()), by the positions setPositions() binds
-(MRoPE), or not at all. With a cache (kvCacheSize > 0, one sequence) it lands
-with row t of V at cache row startPos + t (ringed: % rows). startPos is the
-uint setStartPos() binds, read at dispatch time; by default the node's own
-endPos, where the last forward ended. The workgroup that finishes last writes
-endPos = startPos + Tkv: with the two the same buffer the advance, with
-another start (pi0.5's action expert over the prefix) the start stays and
-endPos holds the keys the attention reads. Without a cache startPos stays 0,
-and any leading axes are more sequences.
+column (Grid2D, setGridWidth() and setGridHeight(); see Rope), by the
+positions setPositions() binds (MRoPE), or not at all. With a cache
+(kvCacheSize > 0, one sequence) it lands with row t of V at cache row
+startPos + t (ringed: % rows). startPos is the uint setStartPos() binds, read
+at dispatch time; by default the node's own endPos, where the last forward
+ended. The workgroup that finishes last writes endPos = startPos + Tkv: with
+the two the same buffer the advance, with another start (pi0.5's action expert
+over the prefix) the start stays and endPos holds the keys the attention
+reads. Without a cache startPos stays 0, and any leading axes are more
+sequences.
 
 Hand endPos() to the attention (setKeyCount) and startPos() to whatever
 reads this forward's first position before the node runs (a position table).
@@ -1150,7 +1152,9 @@ Sequential  token tq at startPos + tq, startPos the first token's position, one
 uint setStartPos() binds, read at dispatch time
 Grid2D      tokens are a raster grid setGridWidth() wide, row and column from tq;
 a push constant, so a new width re-records, as a new image size
-does anyway
+does anyway. cfg.prefixTokens tokens come ahead of the grid,
+cfg.sharedGridPos puts every grid token at one position, and
+with setGridHeight() the grids come one after another
 MRoPE       each token's (t, h, w) from the buffer setPositions() binds;
 rope.comp picks the pair's axis from the sections
 

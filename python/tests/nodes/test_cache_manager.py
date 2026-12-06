@@ -74,6 +74,41 @@ def _rope(k, start, base=10000.0):
     return np.concatenate([cos * x1 - sin * x2, sin * x1 + cos * x2], axis=-1)
 
 
+def _grid_positions(prefix, width, height, grids, shared):
+    """Row and column of each token: `grids` grids `width` x `height`, each behind `prefix`
+    tokens at (0, 0); the grid from (1, 1) behind a prefix, else from (0, 0), and every grid
+    token at (1, 1) when shared."""
+    first = 1 if prefix else 0
+    rows, cols = [], []
+    for _ in range(grids):
+        rows += [0] * prefix
+        cols += [0] * prefix
+        for r in range(height):
+            for c in range(width):
+                rows.append(1 if shared else first + r)
+                cols.append(1 if shared else first + c)
+    return np.array(rows, dtype=np.float64), np.array(cols, dtype=np.float64)
+
+
+def _grid_rope(x, rows, cols, base):
+    """Grid2D RoPE of x [H, T, Dh]: pairs d and d + Dh / 2, the first half turning by the row."""
+    half = x.shape[-1] // 2
+    freq = base ** (-np.arange(half // 2) / (half // 2))
+    angle = np.concatenate([rows[:, None] * freq, cols[:, None] * freq], axis=-1)
+    cos, sin = np.cos(angle), np.sin(angle)
+    x1, x2 = x[..., :half], x[..., half:]
+    return np.concatenate([cos * x1 - sin * x2, sin * x1 + cos * x2], axis=-1)
+
+
+def _attend(q, k, v):
+    """Softmax attention of q [2 HKV, T, Dh] over k, v [HKV, T, Dh], two query heads a KV
+    head; [T, 2 HKV, Dh] as the attention lays it out."""
+    k, v = np.repeat(k, 2, axis=0), np.repeat(v, 2, axis=0)
+    s = q @ k.transpose(0, 2, 1) / np.sqrt(q.shape[-1])
+    p = np.exp(s - s.max(axis=-1, keepdims=True))
+    return ((p / p.sum(axis=-1, keepdims=True)) @ v).transpose(1, 0, 2)
+
+
 def test_cache_manager_appends_and_advances():
     rng = np.random.default_rng(0)
     net = _Net()
@@ -134,8 +169,38 @@ def test_cache_manager_no_cache_rope_attention(dh, T, tol):
     k, v = rng.standard_normal((HKV, T, dh)), rng.standard_normal((HKV, T, dh))
 
     out = net(q=_tensor(q), k=_tensor(k), v=_tensor(v)).to_numpy()  # one output: a Tensor
-    qr, kr = _rope(q, 0), np.repeat(_rope(k, 0), 2, axis=0)
-    s = qr @ kr.transpose(0, 2, 1) / np.sqrt(dh)
-    p = np.exp(s - s.max(axis=-1, keepdims=True))
-    want = (p / p.sum(axis=-1, keepdims=True)) @ np.repeat(v, 2, axis=0)
-    np.testing.assert_allclose(out, want.transpose(1, 0, 2), rtol=tol[0], atol=tol[1])
+    want = _attend(_rope(q, 0), _rope(k, 0), v)
+    np.testing.assert_allclose(out, want, rtol=tol[0], atol=tol[1])
+
+
+# A token ahead of one grid; grids one after another (set_grid_height), with and without a
+# token ahead of each; and every grid token at one position, as Depth Anything 3's views.
+@pytest.mark.parametrize(
+    "prefix, grids, shared", [(1, 1, False), (0, 3, False), (1, 3, False), (1, 3, True)]
+)
+@pytest.mark.parametrize("dh, tol", [(8, TRANS), (64, FP16)])
+def test_cache_manager_no_cache_grid_rope_attention(prefix, grids, shared, dh, tol):
+    """Grid2D: K turned by the cache manager and Q by the attention at the same rows and
+    columns."""
+    width, height = 3, 2
+    rope = pyvai.RopeConfig(
+        pos_type=pyvai.RopePosType.GRID2D,
+        base=100.0,
+        prefix_tokens=prefix,
+        shared_grid_pos=shared,
+    )
+    net = _RopeAttentionNet(rope, dh)
+    for node in (net.cache, net.attn):
+        node.set_grid_width(width)
+        if grids > 1:
+            node.set_grid_height(height)
+
+    T = grids * (prefix + width * height)
+    rng = np.random.default_rng(4)
+    q = rng.standard_normal((2 * HKV, T, dh))
+    k, v = rng.standard_normal((HKV, T, dh)), rng.standard_normal((HKV, T, dh))
+
+    out = net(q=_tensor(q), k=_tensor(k), v=_tensor(v)).to_numpy()
+    rows, cols = _grid_positions(prefix, width, height, grids, shared)
+    want = _attend(_grid_rope(q, rows, cols, 100.0), _grid_rope(k, rows, cols, 100.0), v)
+    np.testing.assert_allclose(out, want, rtol=tol[0], atol=tol[1])
